@@ -11,8 +11,8 @@ struct config {
     size_t samples_per_symbol = 4;
     double freq1 = 800e6;
     double freq2 = 850e6;
-    double rx_gain = 45.0;
-    double tx_gain = 45.0;
+    double rx_gain = 60.0;
+    double tx_gain = 60.0;
     long timeout_us = 400000;
     int direct = 1; // поток идет через usb:…
     size_t timestamp_every = 1920;

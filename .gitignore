@@ -5,3 +5,5 @@
 !CMakeLists.txt
 __pycache__/
 *.pcm
+*.iq
+*.iq.lock

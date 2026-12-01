@@ -1,4 +1,6 @@
 #include "config.hpp"
+#include "signal.hpp"
+#include "sdr_runner.hpp"
 #include "convolution.hpp"
 
 #include <cmath>
@@ -9,94 +11,6 @@
 #include <iostream>
 #include <string>
 #include <vector>
-
-int run_sdr(
-    const config& cfg, const char* dev_addr,
-    const std::vector<std::complex<double>>& tx_samples
-);
-
-// Сохраняем комплексные значения в две колонки для Python: I и Q.
-bool save_iq_csv(
-    const std::string& filename,
-    const std::vector<std::complex<double>>& samples
-) {
-    std::ofstream file(filename);
-    if (!file) {
-        std::cerr << "Не удалось открыть файл: " << filename << '\n';
-        return false;
-    }
-
-    file << "I,Q\n" << std::setprecision(17);
-    for (const auto& sample : samples) {
-        file << sample.real() << ',' << sample.imag() << '\n';
-    }
-
-    file.close();
-    if (!file) {
-        std::cerr << "Ошибка записи: " << filename << '\n';
-        return false;
-    }
-    return true;
-}
-
-// генератор бит для передачи статичный, похже станет динамичным
-std::vector<bool> bits_generation(){
-    std::string text = "Work - DOBROMILOV";
-    std::vector<bool> bits;
-
-    for (unsigned char c : text)
-        for (int i = 7; i >= 0; --i)
-            bits.push_back((c >> i) & 1);
-    return bits;
-}
-
-// модуляция для BPSK
-std::vector<std::complex<double>> bpsk_modulate(
-    const std::vector<bool>& bits
-) {
-    std::vector<std::complex<double>> symbols;
-
-    for (bool bit : bits) {
-        if (bit == false) {
-            symbols.push_back(std::complex<double>(1.0, 0.0));
-        } else {
-            symbols.push_back(std::complex<double>(-1.0, 0.0));
-        }
-    }
-    return symbols;
-}
-
-// Первый бит пары задаёт знак I, второй — знак Q.
-std::vector<std::complex<double>> qpsk_modulate(const std::vector<bool>& bits) {
-    const double level = 1.0 / std::sqrt(2.0);
-    std::vector<std::complex<double>> symbols;
-    symbols.reserve(bits.size() / 2);
-    for (std::size_t i = 0; i < bits.size(); i += 2) {
-        const double real = bits[i] ? -level : level;
-        const double imag = bits[i + 1] ? -level : level;
-        symbols.emplace_back(real, imag);
-    }
-    return symbols;
-}
-
-std::vector<std::complex<double>> upsample(
-    const std::vector<std::complex<double>>& symbols,
-    size_t samples_per_symbol
-) {
-    if (symbols.empty() || samples_per_symbol == 0) {
-        return {};
-    }
-
-    std::vector<std::complex<double>> result(
-        symbols.size() * samples_per_symbol,
-        std::complex<double>(0.0, 0.0)
-    );
-
-    for (size_t i = 0; i < symbols.size(); ++i) {
-        result[i * samples_per_symbol] = symbols[i];
-    }
-    return result;
-}
 
 int main(int argc, char* argv[]) {
     const std::string mode = argc > 1 ? argv[1] : "";
@@ -134,32 +48,13 @@ int main(int argc, char* argv[]) {
             std::cout << "start tx\n";
         }
 
-        const auto bits = bits_generation();
-        if (use_qpsk && bits.size() % 2 != 0) {
-            std::cerr << "QPSK требует чётного числа битов\n";
-            return 1;
-        }
-        const auto symbols = use_qpsk ? qpsk_modulate(bits) : bpsk_modulate(bits);
-        const size_t samples_per_symbol = cfg.samples_per_symbol;
-        const auto upsampled = upsample(symbols, samples_per_symbol);
-
-        // Форма одного прямоугольного импульса: [1, 1, 1, 1].
-        const std::vector<double> filter(samples_per_symbol, 1.0);
-        const auto shaped = convolve(upsampled, filter);
-
-        // Известная RX последовательность для поиска пакета и оценки фазы.
-        constexpr std::uint64_t preamble_word = 0xE4A91C6F85B327D0ULL;
-        std::vector<bool> preamble_bits;
-        for (int bit = 63; bit >= 0; --bit) {
-            preamble_bits.push_back((preamble_word >> bit) & 1U);
-        }
-        auto preamble = convolve(
-            upsample(bpsk_modulate(preamble_bits), samples_per_symbol), filter);
-
-        // Убираем хвост полной свёртки, чтобы текст шёл сразу за преамбулой.
-        preamble.resize(preamble_bits.size() * samples_per_symbol);
-        tx_samples = preamble;
-        tx_samples.insert(tx_samples.end(), shaped.begin(), shaped.end());
+        const auto frame = make_signal("Work - DOBROMILOV", use_qpsk, cfg.samples_per_symbol);
+        const auto& bits = frame.bits;
+        const auto& symbols = frame.symbols;
+        const auto& upsampled = frame.upsampled;
+        const auto& shaped = frame.shaped;
+        const auto& preamble = frame.preamble;
+        tx_samples = frame.samples;
 
         if (!save_iq_csv("tx_symbols.csv", symbols) ||
             !save_iq_csv("tx_upsampled.csv", upsampled) ||

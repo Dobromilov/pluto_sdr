@@ -13,8 +13,12 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+#include <chrono>
 
 #include "config.hpp"
+#include "sdr_runner.hpp"
+#include "iq_feed.hpp"
+#include <memory>
 
 static volatile std::sig_atomic_t running = 1;
 
@@ -23,13 +27,20 @@ static void stop_sdr(int) {
 }
 
 static SoapySDRDevice* open_pluto(const config& cfg, const char* dev_addr) {
+    const char* uri = dev_addr[0] ? dev_addr : "usb:";
     SoapySDRKwargs args = {};
     SoapySDRKwargs_set(&args, "driver", "plutosdr");
-    SoapySDRKwargs_set(&args, "uri", dev_addr[0] ? dev_addr : "usb:");
+    SoapySDRKwargs_set(&args, "uri", uri);
     // Сначала настраиваем радио через libiio, затем включаем direct в setupStream.
     SoapySDRKwargs_set(&args, "direct", "0");
     SoapySDRKwargs_set(&args, "loopback", std::to_string(cfg.loopback).c_str());
     SoapySDRDevice* sdr = SoapySDRDevice_make(&args);
+    if (!sdr) {
+        const char* error = SoapySDRDevice_lastError();
+        std::fprintf(stderr, "Не удалось открыть Pluto (%s, URI %s): %s\n",
+                     cfg.is_tx ? "TX" : "RX", uri,
+                     error && error[0] ? error : "драйвер не сообщил причину");
+    }
     SoapySDRKwargs_clear(&args);
     return sdr;
 }
@@ -53,13 +64,13 @@ static bool check_result(int result, const char* operation) {
 }
 
 // Вызывается после обработки TIMEOUT и OVERFLOW в цикле.
-static bool check_rx_buffer(int sr, int flags) {
+static bool check_rx_buffer(int sr, int flags, bool require_time) {
     if (sr <= 0 || sr > SIZE_BUF) {
         std::fprintf(stderr, "RX: неожиданный результат %d (%s)\n", sr,
                      sr < 0 ? SoapySDR_errToStr(sr) : "недопустимое число сэмплов");
         return false;
     }
-    if ((flags & SOAPY_SDR_HAS_TIME) == 0) {
+    if (require_time && (flags & SOAPY_SDR_HAS_TIME) == 0) {
         std::fprintf(stderr, "RX: буфер без timestamp, flags=%d\n", flags);
         return false;
     }
@@ -67,17 +78,19 @@ static bool check_rx_buffer(int sr, int flags) {
 }
 
 int run_sdr(const config& cfg, const char* dev_addr,
-            const std::vector<std::complex<double>>& tx_samples) {
+            const std::vector<std::complex<double>>& tx_samples, const SdrHooks* hooks) {
     if (cfg.is_tx && tx_samples.empty()) {
         std::cerr << "TX: пустой пакет\n";
         return 1;
     }
     running = 1;
-    std::signal(SIGINT, stop_sdr);
-    std::signal(SIGTERM, stop_sdr);
+    if (!hooks) {
+        std::signal(SIGINT, stop_sdr);
+        std::signal(SIGTERM, stop_sdr);
+    }
     SoapySDRDevice* sdr = open_pluto(cfg, dev_addr);
     if (!sdr) {
-        std::cerr << "Не удалось открыть SDR устройство\n";
+        if (hooks && hooks->status) hooks->status("Pluto недоступен: проверьте подключение, URI и драйвер");
         return 1;
     }
 
@@ -164,8 +177,8 @@ int run_sdr(const config& cfg, const char* dev_addr,
     size_t buffers_read = 0;
     int result = 0;
 
-    if (!cfg.is_tx) {
-        file = std::fopen("rx_samples.pcm", "wb");
+    if (!cfg.is_tx && (!hooks || hooks->record_rx)) {
+        file = std::fopen(hooks ? hooks->capture_path.c_str() : "rx_samples.pcm", "wb");
         if (!file) {
             std::perror("Не удалось открыть rx_samples.pcm");
             result = 1;
@@ -174,32 +187,57 @@ int run_sdr(const config& cfg, const char* dev_addr,
     }
 
     // Один цикл, как на фото: RX -> timestamp -> обработка по is_tx.
-    while (running) {
+    auto last_rx = std::chrono::steady_clock::now();
+    auto last_print = last_rx;
+    std::unique_ptr<IQPublisher> gui_feed;
+    if (!cfg.is_tx) {
+        gui_feed = std::make_unique<IQPublisher>("rx_live.iq", cfg.sample_rate);
+        if (gui_feed->available()) std::printf("GUI: публикую сырые I/Q в rx_live.iq; запустите ./sdr_gui из этого каталога\n");
+        else std::fprintf(stderr,"GUI недоступен: %s (приём и PCM продолжаются)\n",gui_feed->error().c_str());
+    }
+    if (hooks && hooks->status) hooks->status(cfg.is_tx ? "TX: передача с аппаратным timestamp" : "RX: поток запущен");
+    while (running && (!hooks || !hooks->stop || !hooks->stop->load())) {
         void* rx_buffs[] = { pluto_rx_buffer.data() };
         int flags = 0;
         long long timeNs = 0;
         int sr = SoapySDRDevice_readStream(sdr, rxStream, rx_buffs, SIZE_BUF, &flags, &timeNs, cfg.timeout_us);
         if (!running) break;
-        if (sr == SOAPY_SDR_TIMEOUT) continue;
-        if (sr == SOAPY_SDR_OVERFLOW) {
-            std::fprintf(stderr, "RX overflow: пропущены сэмплы\n");
+        if (sr == SOAPY_SDR_TIMEOUT) {
+            if (hooks && std::chrono::steady_clock::now()-last_rx > std::chrono::milliseconds(1500)) {
+                if (hooks->status) hooks->status("Нет отсчётов SDR: устройство отключено или USB-поток остановлен");
+                result = 1;
+                break;
+            }
             continue;
         }
-        if (!check_rx_buffer(sr, flags)) {
+        if (sr == SOAPY_SDR_OVERFLOW) {
+            std::fprintf(stderr, "RX overflow: пропущены сэмплы\n");
+            if (hooks && hooks->overflow) hooks->overflow();
+            continue;
+        }
+        if (!check_rx_buffer(sr, flags, cfg.is_tx || cfg.direct!=0)) {
+            if (hooks && hooks->status) hooks->status("Ошибка чтения реального SDR-потока");
             result = 1;
             break;
         }
+        last_rx = std::chrono::steady_clock::now();
 
         if (!cfg.is_tx) {
-            std::printf("Buffer: %zu - Samples: %d, Flags: %d, Time: %lld, TimeDiff: %lld\n",
+            if (!hooks && (buffers_read == 0 || last_rx-last_print >= std::chrono::milliseconds(250))) {
+                std::printf("Buffer: %zu - Samples: %d, Flags: %d, Time: %lld, TimeDiff: %lld\n",
                         buffers_read, sr, flags, timeNs,
                         buffers_read == 0 ? 0LL : timeNs - last_time);
+                last_print = last_rx;
+            }
+            if (gui_feed) gui_feed->push(pluto_rx_buffer.data(), static_cast<std::size_t>(sr));
             const size_t words = 2 * static_cast<size_t>(sr);
-            if (std::fwrite(pluto_rx_buffer.data(), sizeof(int16_t), words, file) != words) {
+            if (file && std::fwrite(pluto_rx_buffer.data(), sizeof(int16_t), words, file) != words) {
                 std::perror("Ошибка записи RX");
                 result = 1;
                 break;
             }
+            if (hooks && hooks->samples)
+                hooks->samples(pluto_rx_buffer.data(), static_cast<size_t>(sr), false, timeNs);
         }
 
         last_time = timeNs;
@@ -217,6 +255,8 @@ int run_sdr(const config& cfg, const char* dev_addr,
                     result = 1;
                     break;
                 }
+                if (hooks && hooks->samples)
+                    hooks->samples(pluto_tx_buffer.data(), tx_mtu, true, tx_time);
             }
         }
         buffers_read++;
