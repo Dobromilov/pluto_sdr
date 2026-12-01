@@ -18,6 +18,7 @@
 #include "config.hpp"
 #include "sdr_runner.hpp"
 #include "iq_feed.hpp"
+#include "convolution.hpp"
 #include <memory>
 
 static volatile std::sig_atomic_t running = 1;
@@ -172,6 +173,9 @@ int run_sdr(const config& cfg, const char* dev_addr,
     }
 
     std::vector<int16_t> pluto_rx_buffer(2 * SIZE_BUF, 0);
+    // Состояние согласованного фильтра живёт между всеми RX-буферами.
+    MatchedFilter rx_filter(cfg.samples_per_symbol);
+    std::vector<std::complex<double>> filtered_rx(SIZE_BUF);
     FILE* file = nullptr;
     long long last_time = 0;
     size_t buffers_read = 0;
@@ -191,8 +195,8 @@ int run_sdr(const config& cfg, const char* dev_addr,
     auto last_print = last_rx;
     std::unique_ptr<IQPublisher> gui_feed;
     if (!cfg.is_tx) {
-        gui_feed = std::make_unique<IQPublisher>("rx_live.iq", cfg.sample_rate);
-        if (gui_feed->available()) std::printf("GUI: публикую сырые I/Q в rx_live.iq; запустите ./sdr_gui из этого каталога\n");
+        gui_feed = std::make_unique<IQPublisher>("rx_live.iq", cfg.sample_rate, cfg.samples_per_symbol);
+        if (gui_feed->available()) std::printf("GUI: RX после свёртки с %zu единицами → rx_live.iq; запустите ./sdr_gui\n",cfg.samples_per_symbol);
         else std::fprintf(stderr,"GUI недоступен: %s (приём и PCM продолжаются)\n",gui_feed->error().c_str());
     }
     if (hooks && hooks->status) hooks->status(cfg.is_tx ? "TX: передача с аппаратным timestamp" : "RX: поток запущен");
@@ -212,6 +216,8 @@ int run_sdr(const config& cfg, const char* dev_addr,
         }
         if (sr == SOAPY_SDR_OVERFLOW) {
             std::fprintf(stderr, "RX overflow: пропущены сэмплы\n");
+            if (gui_feed) gui_feed->reset();
+            rx_filter.reset();
             if (hooks && hooks->overflow) hooks->overflow();
             continue;
         }
@@ -229,7 +235,13 @@ int run_sdr(const config& cfg, const char* dev_addr,
                         buffers_read == 0 ? 0LL : timeNs - last_time);
                 last_print = last_rx;
             }
-            if (gui_feed) gui_feed->push(pluto_rx_buffer.data(), static_cast<std::size_t>(sr));
+            // RX -> согласованный фильтр -> GUI. Вычисляем каждый отсчёт,
+            // даже если GUI пропускает кадры; повторной свёртки в iq_feed нет.
+            for (std::size_t k = 0; k < static_cast<std::size_t>(sr); ++k) {
+                filtered_rx[k] = rx_filter.process({double(pluto_rx_buffer[2*k]),
+                                                    double(pluto_rx_buffer[2*k+1])});
+            }
+            if (gui_feed) gui_feed->push(filtered_rx.data(), static_cast<std::size_t>(sr));
             const size_t words = 2 * static_cast<size_t>(sr);
             if (file && std::fwrite(pluto_rx_buffer.data(), sizeof(int16_t), words, file) != words) {
                 std::perror("Ошибка записи RX");
@@ -244,7 +256,6 @@ int run_sdr(const config& cfg, const char* dev_addr,
         long long tx_time = timeNs + (4 * 1000 * 1000);
 
         if (cfg.is_tx) {
-            if (buffers_read % 10 == 0) {
                 const void* tx_buffs[] = { pluto_tx_buffer.data() };
                 // Драйвер добавляет timestamp отдельно от передаваемых I/Q.
                 flags = SOAPY_SDR_HAS_TIME;
@@ -257,7 +268,6 @@ int run_sdr(const config& cfg, const char* dev_addr,
                 }
                 if (hooks && hooks->samples)
                     hooks->samples(pluto_tx_buffer.data(), tx_mtu, true, tx_time);
-            }
         }
         buffers_read++;
     }

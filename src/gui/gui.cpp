@@ -56,9 +56,12 @@ struct Dashboard::Impl {
         amplitude=std::max(peak*1.15,amplitude*0.92);cloud_amplitude=std::max(cloud_peak*1.2,cloud_amplitude*0.92);
     }
     void controls() {
-        ImGui::TextUnformatted("Сырые I/Q · терминальный RX");
-        ImGui::SameLine(360);ImGui::TextColored(feed.state()==FeedState::Live?green:grey,"%s",feed.message().c_str());
+        ImGui::TextUnformatted("RX · после свёртки");
+        ImGui::SameLine(280);ImGui::TextColored(feed.state()==FeedState::Live?green:grey,"%s",feed.message().c_str());
         ImGui::TextColored(grey,"Источник: %s",path.c_str());
+        if(displayed&&displayed->filter_length>1)
+            ImGui::TextColored(grey,"Согласованный фильтр: %u единиц · сумма без нормировки · до символьной синхронизации",displayed->filter_length);
+        else if(displayed)ImGui::TextColored(grey,"Входной поток без свёртки. Перезапустите RX новой сборкой.");
         ImGui::Separator();
     }
     void plots() {
@@ -72,8 +75,8 @@ struct Dashboard::Impl {
             ImGui::TableSetupColumn("wave",ImGuiTableColumnFlags_WidthStretch,1.4f);
             ImGui::TableSetupColumn("cloud",ImGuiTableColumnFlags_WidthStretch,1);
             ImGui::TableNextColumn();
-            if(ImPlot::BeginPlot("Сырые I / Q",ImVec2(-1,height))){
-                ImPlot::SetupAxes("Номер комплексного отсчёта","Амплитуда АЦП (int16)");
+            if(ImPlot::BeginPlot("I / Q после свёртки",ImVec2(-1,height))){
+                ImPlot::SetupAxes("Номер выходного отсчёта","Амплитуда после СФ (сумма отсчётов АЦП)");
                 if(auto_scale){ImPlot::SetupAxisLimits(ImAxis_X1,0,double(shown-1),ImGuiCond_Always);ImPlot::SetupAxisLimits(ImAxis_Y1,-amplitude,amplitude,ImGuiCond_Always);}
                 ImPlot::SetNextLineStyle(blue,1.2f);ImPlot::PlotLine("I",scope_i.data(),int(scope_i.size()));
                 ImPlot::SetNextLineStyle(red,1.2f);ImPlot::PlotLine("Q",scope_q.data(),int(scope_q.size()));
@@ -81,11 +84,11 @@ struct Dashboard::Impl {
                 ImPlot::EndPlot();
             }
             ImGui::TableNextColumn();
-            if(ImPlot::BeginPlot("Созвездие · сырые I/Q",ImVec2(-1,height),ImPlotFlags_Equal|ImPlotFlags_NoLegend)){
-                ImPlot::SetupAxes("I (int16)","Q (int16)");
+            if(ImPlot::BeginPlot("Созвездие · после свёртки",ImVec2(-1,height),ImPlotFlags_Equal|ImPlotFlags_NoLegend)){
+                ImPlot::SetupAxes("I после СФ","Q после СФ");
                 if(auto_scale)ImPlot::SetupAxesLimits(-cloud_amplitude,cloud_amplitude,-cloud_amplitude,cloud_amplitude,ImGuiCond_Always);
                 ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle,1.7f,ImVec4(0.27f,0.7f,1,0.5f),0);
-                ImPlot::PlotScatter("RX",cloud_i.data(),cloud_q.data(),int(cloud_i.size()));
+                ImPlot::PlotScatter("RX после СФ",cloud_i.data(),cloud_q.data(),int(cloud_i.size()));
                 ImPlot::EndPlot();
             }
             ImGui::EndTable();

@@ -9,8 +9,8 @@ struct config {
     size_t channel = 0;
     double sample_rate = 2e6;
     size_t samples_per_symbol = 4;
-    double freq1 = 800e6;
-    double freq2 = 850e6;
+    double freq1 = 1800e6;
+    double freq2 = 1850e6;
     double rx_gain = 60.0;
     double tx_gain = 60.0;
     long timeout_us = 400000;

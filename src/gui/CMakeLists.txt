@@ -1,0 +1,28 @@
+set(IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../thirdparty/imgui")
+set(IMPLOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../thirdparty/implot")
+add_library(sdr_imgui
+    ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp
+    ${IMGUI_DIR}/imgui_widgets.cpp ${IMGUI_DIR}/imgui_tables.cpp
+    ${IMPLOT_DIR}/implot.cpp ${IMPLOT_DIR}/implot_items.cpp)
+target_include_directories(sdr_imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends ${IMPLOT_DIR})
+add_executable(sdr_gui gui.cpp)
+target_include_directories(sdr_gui PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../../include")
+# Keep the existing terminal commands: build/sdr_gui, not build/gui/sdr_gui.
+set_target_properties(sdr_gui PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+target_link_libraries(sdr_gui PRIVATE iq_feed sdr_imgui)
+target_compile_options(sdr_gui PRIVATE -Wall -Wextra -Wpedantic)
+if(APPLE)
+    enable_language(OBJCXX)
+    set(CMAKE_OBJCXX_STANDARD 17)
+    target_sources(sdr_imgui PRIVATE ${IMGUI_DIR}/backends/imgui_impl_osx.mm ${IMGUI_DIR}/backends/imgui_impl_metal.mm)
+    target_sources(sdr_gui PRIVATE gui_macos.mm)
+    target_compile_options(sdr_imgui PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+    target_compile_options(sdr_gui PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+    target_link_libraries(sdr_gui PRIVATE "-framework Cocoa" "-framework Metal" "-framework MetalKit" "-framework QuartzCore" "-framework GameController")
+else()
+    find_package(glfw3 3.3 REQUIRED)
+    find_package(OpenGL REQUIRED)
+    target_sources(sdr_imgui PRIVATE ${IMGUI_DIR}/backends/imgui_impl_glfw.cpp ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp)
+    target_sources(sdr_gui PRIVATE gui_glfw.cpp)
+    target_link_libraries(sdr_imgui PUBLIC glfw OpenGL::GL)
+endif()

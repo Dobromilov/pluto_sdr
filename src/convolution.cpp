@@ -1,6 +1,28 @@
 #include "convolution.hpp"
-
 #include <cstddef>
+#include <complex>
+#include <algorithm>
+#include <stdexcept>
+
+MatchedFilter::MatchedFilter(std::size_t samples_per_symbol) {
+    if (samples_per_symbol == 0)
+        throw std::invalid_argument("Matched filter requires at least one tap");
+    history.resize(samples_per_symbol, IQ{});
+}
+
+std::complex<double> MatchedFilter::process(IQ sample) {
+    sum -= history[position];   // Убираем самый старый отсчёт
+    history[position] = sample;
+    sum += sample;              // Добавляем новый
+    position = (position + 1) % history.size();
+    return sum;
+}
+
+void MatchedFilter::reset() {
+    std::fill(history.begin(), history.end(), IQ{});
+    sum = IQ{};
+    position = 0;
+}
 
 std::vector<std::complex<double>> convolve(
     const std::vector<std::complex<double>>& signal,
