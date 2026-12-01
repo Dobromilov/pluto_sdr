@@ -200,4 +200,5 @@ python3 py_script/constellation.py build/tx_shaped.csv
 - [Приём и передача с аппаратными временными метками](docs/pluto_sdr_timestamp.md)
 - [Передача I/Q между двумя SDR](docs/pluto_tx_rx_link.md)
 - [Передача и декодирование BPSK](docs/pluto_bpsk.md)
+- [Интерфейс ImGui для отображения I/Q в реальном времени](docs/pluto_gui.md)
 
